@@ -1,18 +1,17 @@
 ---
-title: "Trojanized PDFCreator 6.3.1 Installer Delivers the \"VmBaseTool\" RAT"
+title: "Supply-Chain Attack: Official PDFCreator 6.3.1 Installer Delivers the \"VmBaseTool\" RAT"
 date: 2026-11-29
-description: "A repackaged PDFCreator installer drops an embedded Python runtime, bypasses UAC, hides its scheduled task (Tarrask) and deploys a full-featured WebSocket RAT behind CloudFront."
+description: "Supply-chain attack: the official PDFCreator 6.3.1 installer from the vendor download page drops an embedded Python runtime, bypasses UAC, hides its scheduled task (Tarrask) and deploys a full-featured WebSocket RAT behind CloudFront."
 category: "Threat Intel"
 image: "/assets/images/cover-2.svg"
 tags: [malware, rat, uac-bypass, persistence, supply-chain, python, cti]
 ---
 
 > Claude was involved · Sample: `PDFCreator-6_3_1-Setup.exe`
-> Full remote control of the host with SYSTEM/administrator rights.
 
 ## Overview
 
-This analysis started from a PDFCreator 6.3.1 installer that looked completely legit. It installs PDFCreator normally, but the pdfforge package was modified: a small .NET launcher (9 KB) was swapped in, and after the real setup finishes it drops a full Python 3.9 environment from an encrypted archive (`gadget.7z`) into `C:\Program Files\PDFCreator\python\`.
+This is a supply-chain attack. The PDFCreator 6.3.1 installer distributed from the vendor's official download page was tampered with, first reported by the Relatech CloudSecurity SOC team. PDFCreator is used a lot in corporate environments, which makes it a good target. The installer still works and installs PDFCreator normally, so the user sees nothing. But the pdfforge package was modified: a small .NET launcher (9 KB) was swapped in, and after the real setup finishes it drops a full Python 3.9 environment from an encrypted archive (`gadget.7z`) into `C:\Program Files\PDFCreator\python\`.
 
 From there the payload works in four steps: **zippal** gets admin rights (UAC bypass if needed), **pytorch_rua** creates a hidden scheduled task (Tarrask style), **sitecustomize** is the trigger, and **winwheel** is the actual RAT, called "VmBaseTool" internally (v5.17.6).
 
@@ -25,6 +24,8 @@ So this is not a one-shot stealer, it's a persistent hands-on-keyboard access. A
 The C2 protocol also looks a lot like the open-source NPS proxy (`conf`/`main` handshake, `sucs`, vkey auth, KCP...).
 
 Build paths, version numbers and the Chinese labels in the AV list point to a tool that is actively maintained by a Chinese-speaking developer.
+
+The attackers were careful: the MD5 published on the official page was also updated to match the malicious file, so a classic hash check would have said everything is fine. What gave it away were two other things, the file size (147 MB announced, around 200 MB served) and the missing digital signature.
 
 **Tools used:** `dnSpy`, `ILSpy`, `Python` (custom 7z reader for the encrypted archive), `strings`, `sha256sum`
 
@@ -44,7 +45,8 @@ Build paths, version numbers and the Chinese labels in the AV list point to a to
 ```text
  +------------------------------------------------------------------+
  | [0] DELIVERY: user runs PDFCreator-6_3_1-Setup.exe               |    T1195.002 Supply chain
- | Repackaged pdfforge bootstrapper (requests admin rights)         |    T1204.002 User execution
+ | Served by the OFFICIAL download page, unsigned, ~200 MB          |    T1204.002 User execution
+ | Repackaged pdfforge bootstrapper (requests admin rights)         |
  | Drops 7z.exe/7z.dll, unpacks bundle to %TEMP%\<random>\          |
  +------------------------------------------------------------------+
                                   |
@@ -134,7 +136,7 @@ Note that `gadget.7z` and the `.msi` don't show up in the sandbox file view, arc
 
 ## Stage 1: trojanized installer and .NET launcher
 
-The pdfforge bootstrapper normally extracts its files to a random temp folder and then runs `PDFCreatorSetup.exe`. Here the attacker renamed the original one (and its `.config`) to `PDFCreatorSetup.real.exe`, put his own launcher "PostInstallLauncher" in its place, and added `7z.exe`, `7z.dll` and `gadget.7z` to the package.
+The pdfforge bootstrapper normally extracts its files to a random temp folder and then runs `PDFCreatorSetup.exe`. In this case the installer was served directly by the official download page, so the attacker had access to the vendor's distribution side (website or download infrastructure), not only to a mirror. Here the attacker renamed the original one (and its `.config`) to `PDFCreatorSetup.real.exe`, put his own launcher "PostInstallLauncher" in its place, and added `7z.exe`, `7z.dll` and `gadget.7z` to the package.
 
 Looking at the decompiled code, the launcher is pretty simple:
 
@@ -147,6 +149,15 @@ Looking at the decompiled code, the launcher is pretty simple:
 | `RunZippal` | `<InstallDir>\python\pythonw.exe -m zippal`, hidden, waits | Launches next stage |
 | `WriteLog` | `%TEMP%\pdfcreator_postinstall.log` | Forensic artefact left by the attacker |
 | `Main` | Swallows exceptions, returns the real setup's exit code | Invisible to the user and to deployment tooling |
+
+### How it was spotted
+
+Because the published MD5 was replaced too, checking the hash against the vendor page was useless here. The two signals that worked :
+
+- Size: the page lists 147 MB but the served file is around 200 MB. The difference is the payload, `gadget.7z` alone is 46 MB plus the 7-Zip binaries and the launcher.
+- Signature: the official pdfforge installers are Authenticode-signed, the malicious one is not signed at all.
+
+So the lesson is simple, a hash published on the same website as the file only proves the file was not corrupted during the download, not that the website was not compromised. Checking the digital signature (publisher + valid chain) is much more reliable.
 
 ## Stage 2: `gadget.7z` contents
 
@@ -898,7 +909,7 @@ zabbix agen端 [1]: zabbix_agentd
 
 ## Decrypting C2 traffic
 
-Because the key comes from a constant (`ENCRYPT_SALT`), it is the same for all the implants of this configuration. So once the TLS layer is removed (via the `ws://` fallback, a TLS-intercepting proxy, or session keys from the endpoint), any capture can be decrypted offline. 
+Because the key comes from a constant (`ENCRYPT_SALT`), it is the same for all the implants of this configuration. So once the TLS layer is removed (via the `ws://` fallback, a TLS-intercepting proxy, or session keys from the endpoint), any capture can be decrypted offline.
 
 ## Developer indicators
 
@@ -914,7 +925,7 @@ Some technical indicators about the developer, this is not an attribution :
 
 | Item | MD5 | SHA-256 |
 |---|---|---|
-| Installer `PDFCreator-6_3_1-Setup.exe` | `7e4bb886a6c5875c729007d05bf514a0` | `53366338d258b8538ec1e7c673655de7ef11e73de5053d1173e217a00351ff27` |
+| Installer `PDFCreator-6_3_1-Setup.exe` (served by the official download page, unsigned, ~200 MB vs 147 MB listed) | `7e4bb886a6c5875c729007d05bf514a0` | `53366338d258b8538ec1e7c673655de7ef11e73de5053d1173e217a00351ff27` |
 | Launcher `PDFCreatorSetup.exe` | `f3ff40058b01ff3da48198dd12ff80e6` | `8087115e9491a22b4a40826943d94fb0aeedbcf28adaca15551f795f70cd538b` |
 | Payload `gadget.7z` | `9ac6adc1dc4be8444cf59d2f85196dda` | `a0d647b710220d125ab6c93f8844c5d318c5dbda9e2aef7a47afba8bab747cc1` |
 
